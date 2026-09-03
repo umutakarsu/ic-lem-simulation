@@ -29,12 +29,13 @@ st.set_page_config(
 #  LANGUAGE SELECTOR (top of page)
 # ══════════════════════════════════════════════════════════════════════════════
 
-LANG_OPTIONS = {"Türkçe": "tr", "English": "en", "Deutsch": "de"}
+# English first — this dashboard is read by an international audience.
+LANG_OPTIONS = {"English": "en", "Türkçe": "tr", "Deutsch": "de"}
 
-lang_col1, lang_col2 = st.columns([4, 1])
+lang_col1, lang_col2 = st.columns([3, 2])
 with lang_col2:
     lang_name = st.selectbox(
-        "🌐", list(LANG_OPTIONS.keys()), index=0, label_visibility="collapsed"
+        "🌐 Language · Dil · Sprache", list(LANG_OPTIONS.keys()), index=0
     )
 L = LANG_OPTIONS[lang_name]
 
@@ -84,7 +85,9 @@ W_MPFC_BLA = 0.15  # MDD baseline
 class LIFNetwork:
     """Leaky Integrate-and-Fire network: BLA, mPFC, NAc populations."""
 
-    def __init__(self, n_bla=100, n_mpfc=50, n_nac=30, dt_ms=0.1):
+    def __init__(self, n_bla=100, n_mpfc=50, n_nac=30, dt_ms=0.1, rng=None):
+        # Local generator: never touches (or mutates) the global NumPy RNG.
+        self.rng = np.random.default_rng() if rng is None else rng
         self.n_bla = n_bla
         self.n_mpfc = n_mpfc
         self.n_nac = n_nac
@@ -105,20 +108,20 @@ class LIFNetwork:
         self.ref_mpfc = np.zeros(n_mpfc)
         self.ref_nac = np.zeros(n_nac)
 
-        self.I_bla_base = 0.30 + 0.15 * np.random.rand(n_bla)
+        self.I_bla_base = 0.30 + 0.15 * self.rng.random(n_bla)
         self.I_mpfc_base = np.full(n_mpfc, 0.05)
-        self.I_nac_base = 0.15 + 0.05 * np.random.rand(n_nac)
+        self.I_nac_base = 0.15 + 0.05 * self.rng.random(n_nac)
 
         self.W_bla_mpfc = 0.8
         self.W_mpfc_bla = 0.15
         self.W_bla_bla = 0.3
         self.W_bla_nac = 0.2
 
-        self.conn_bla_mpfc = (np.random.rand(n_bla, n_mpfc) < 0.3).astype(float)
-        self.conn_mpfc_bla = (np.random.rand(n_mpfc, n_bla) < 0.4).astype(float)
-        self.conn_bla_bla = (np.random.rand(n_bla, n_bla) < 0.1).astype(float)
+        self.conn_bla_mpfc = (self.rng.random((n_bla, n_mpfc)) < 0.3).astype(float)
+        self.conn_mpfc_bla = (self.rng.random((n_mpfc, n_bla)) < 0.4).astype(float)
+        self.conn_bla_bla = (self.rng.random((n_bla, n_bla)) < 0.1).astype(float)
         np.fill_diagonal(self.conn_bla_bla, 0)
-        self.conn_bla_nac = (np.random.rand(n_bla, n_nac) < 0.2).astype(float)
+        self.conn_bla_nac = (self.rng.random((n_bla, n_nac)) < 0.2).astype(float)
 
     def step(self, I_bla_ext, I_mpfc_ext, I_nac_ext,
              spikes_bla_prev, spikes_mpfc_prev,
@@ -185,14 +188,17 @@ class LIFNetwork:
 @st.cache_data(show_spinner=False)
 def run_simulation(mode_key):
     """Run full simulation for a given treatment mode."""
-    np.random.seed(42)
+    # Local generator — avoids mutating global NumPy RNG state from inside a
+    # cached function (which would make later raster subsampling depend on
+    # cache hit order).
+    rng = np.random.default_rng(42)
 
     dp = DRUG_PARAMS[mode_key]
     dt = 0.1
     n_steps = int(SIM_DURATION_MS / dt)
     sense_window_steps = int(20.0 / dt)
 
-    net = LIFNetwork(n_bla=100, n_mpfc=50, n_nac=30, dt_ms=dt)
+    net = LIFNetwork(n_bla=100, n_mpfc=50, n_nac=30, dt_ms=dt, rng=rng)
 
     is_closed_loop = dp["closed_loop"]
     global_gain = dp["global_gain"]
@@ -245,21 +251,21 @@ def run_simulation(mode_key):
         I_bla = net.I_bla_base.copy()
         if not is_closed_loop:
             I_bla *= (1.0 - bla_drive_red * drug_effect)
-        I_bla += NOISE_LEVEL * np.random.randn(net.n_bla) * 0.1
+        I_bla += NOISE_LEVEL * rng.standard_normal(net.n_bla) * 0.1
 
         I_mpfc = net.I_mpfc_base.copy()
-        I_mpfc += NOISE_LEVEL * np.random.randn(net.n_mpfc) * 0.02
+        I_mpfc += NOISE_LEVEL * rng.standard_normal(net.n_mpfc) * 0.02
 
         I_nac = net.I_nac_base.copy()
         if not is_closed_loop:
             I_nac *= (1.0 - c_blunting * 0.5)
-        I_nac += NOISE_LEVEL * np.random.randn(net.n_nac) * 0.03
+        I_nac += NOISE_LEVEL * rng.standard_normal(net.n_nac) * 0.03
 
         stim_on = False
         if is_closed_loop and t_ms >= cl_start:
             window_spikes = bla_spike_buffer.sum()
             rate = (window_spikes / net.n_bla) / 0.02
-            noisy_rate = rate + NOISE_LEVEL * np.random.randn() * 10.0
+            noisy_rate = rate + NOISE_LEVEL * rng.standard_normal() * 10.0
             if noisy_rate > THRESHOLD_HZ:
                 stim_on = True
                 I_mpfc += STIM_CURRENT
@@ -321,21 +327,69 @@ def run_simulation(mode_key):
 
 
 @st.cache_data
-def compute_efield(grid_size=100, sigma=0.3):
-    """Compute monopolar and phased array E-field."""
+def compute_efield(grid_size=100, sigma=0.3, wavelength=7.692, target=(0.0, 0.0)):
+    """Monopolar vs phase-steered array field magnitude.
+
+    Monopolar: a single source at the origin. |V| = 1 / (4·pi·sigma·r) falls off
+    isotropically, so every structure near the electrode is stimulated equally —
+    there is no way to spare neighbouring tissue.
+
+    Phased array: four electrodes placed at *deliberately different* distances
+    from the target. Each contributes a complex phasor
+
+        (1 / 4·pi·sigma·r) · exp(i·(k·r + phi_e))
+
+    where k = 2·pi/wavelength and r is the electrode-to-field-point distance.
+    Setting phi_e = -k·d_e (with d_e the electrode-to-target distance)
+    pre-compensates each path length, so at the target every contribution
+    arrives with zero phase and they sum coherently. Away from the target the
+    phases disagree and partially cancel. We return |V|, which is non-negative.
+
+    We also return the dimensionless **coherent gain**
+
+        g = |sum of phasors| / sum of |phasors|
+
+    which isolates the steering effect from the trivial 1/r geometry. g = 1
+    means every electrode's contribution arrives exactly in phase (maximum
+    achievable reinforcement); g < 1 means partial cancellation. g is exactly
+    1 at the target by construction, and this — not the raw magnitude — is
+    what phase steering actually buys you.
+
+    An honest caveat visible in the output: steering does not overcome the
+    1/r amplitude advantage of tissue sitting right next to an electrode.
+    That is precisely why real closed-loop implants place contacts adjacent
+    to their target rather than steering from a distance.
+
+    Note: this is an idealised scalar wave model for illustrating phase
+    steering. It is not a full quasi-static bioelectric field solve.
+    """
     x = np.linspace(-5, 5, grid_size)
     X, Y = np.meshgrid(x, x)
-    r_mono = np.maximum(np.sqrt(X**2 + Y**2), 0.05)
+
+    r_mono = np.maximum(np.hypot(X, Y), 0.05)
     V_mono = 1.0 / (4 * np.pi * sigma * r_mono)
 
-    epos = [(-3, -3), (3, -3), (-3, 3), (3, 3)]
-    V_ph = np.zeros_like(X)
+    k = 2 * np.pi / wavelength
+    tx, ty = target
+
+    # Asymmetric placement — differing path lengths are what make phase
+    # steering meaningful. With all contacts at the same radius the phase term
+    # factors out as a constant and no interference occurs at all.
+    epos = [(-4.0, -2.0), (3.5, -3.0), (-2.5, 3.8), (4.2, 2.2)]
+
+    V_complex = np.zeros_like(X, dtype=complex)
+    V_incoherent = np.zeros_like(X)
     for (ex, ey) in epos:
-        r = np.maximum(np.sqrt((X-ex)**2 + (Y-ey)**2), 0.05)
-        d = np.sqrt(ex**2 + ey**2)
-        phi = -2 * np.pi * d / 7.692
-        V_ph += np.cos(phi) / (4 * np.pi * sigma * r)
-    return X, Y, V_mono, V_ph, epos
+        r = np.maximum(np.hypot(X - ex, Y - ey), 0.05)
+        d_target = np.hypot(tx - ex, ty - ey)
+        phase_offset = -k * d_target
+        amplitude = 1.0 / (4 * np.pi * sigma * r)
+        V_complex += amplitude * np.exp(1j * (k * r + phase_offset))
+        V_incoherent += amplitude
+
+    V_ph = np.abs(V_complex)
+    gain_ph = V_ph / np.maximum(V_incoherent, 1e-12)
+    return X, Y, V_mono, V_ph, gain_ph, epos
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -388,10 +442,14 @@ def main():
     for i, key in enumerate(mode_keys):
         with cols[i]:
             label = MODES[key]["label"][L]
-            if st.button(label, use_container_width=True,
+            if st.button(label, width='stretch',
                          type="primary" if selected_key == key else "secondary"):
+                # Rerun so the clicked button repaints as primary immediately.
+                # Without this the active button stays 'secondary' until the
+                # next unrelated interaction, because its type was already
+                # evaluated above before the click registered.
                 st.session_state["selected_mode"] = key
-                selected_key = key
+                st.rerun()
 
     if selected_key is None:
         st.info(t("info_msg", L))
@@ -415,6 +473,11 @@ def main():
 
     onset_map = {"ssri": "onset_ssri", "benzo": "onset_benzo",
                  "ketamine": "onset_ketamine", "iclem": "onset_iclem"}
+    # Spatial precision is NOT simulated by this model — the LIF network has no
+    # spatial extent. These are order-of-magnitude figures: the drug values
+    # reflect that systemic administration reaches the whole brain, and the
+    # IC-LEM value is the design target for a focal implant, not a measured
+    # result. Labelled as such in the UI.
     precision_map = {"ssri": "~10%", "benzo": "~5%", "ketamine": "~45%", "iclem": "98%"}
 
     c1, c2, c3, c4 = st.columns(4)
@@ -432,7 +495,10 @@ def main():
     with c3:
         st.metric(t("metric_onset", L), t(onset_map[selected_key], L))
     with c4:
-        st.metric(t("metric_precision", L), precision_map[selected_key])
+        st.metric(t("metric_precision", L), precision_map[selected_key],
+                  help="Literature / design figure — not an output of this simulation. "
+                       "The LIF network modelled here has no spatial extent.")
+        st.caption("design target" if selected_key == "iclem" else "literature estimate")
 
     st.divider()
 
@@ -471,7 +537,7 @@ def main():
             max_pts = 12000
             n_sp = len(results["bla_spike_t"])
             if n_sp > max_pts:
-                idx = np.random.choice(n_sp, max_pts, replace=False)
+                idx = np.random.default_rng(0).choice(n_sp, max_pts, replace=False)
             else:
                 idx = np.arange(n_sp)
             fig.add_trace(go.Scattergl(
@@ -485,7 +551,7 @@ def main():
             max_pts = 6000
             n_sp = len(results["mpfc_spike_t"])
             if n_sp > max_pts:
-                idx = np.random.choice(n_sp, max_pts, replace=False)
+                idx = np.random.default_rng(0).choice(n_sp, max_pts, replace=False)
             else:
                 idx = np.arange(n_sp)
             fig.add_trace(go.Scattergl(
@@ -547,7 +613,7 @@ def main():
         else:
             fig.update_yaxes(title_text=t("axis_hz", L), row=3, col=1)
 
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
 
     # ── TAB: E-field (only for IC-LEM) ──
     if selected_key == "iclem":
@@ -555,7 +621,7 @@ def main():
             tab_idx += 1
             st.markdown(f"### {t('efield_title', L)}")
 
-            X, Y, V_mono, V_ph, epos = compute_efield()
+            X, Y, V_mono, V_ph, gain_ph, epos = compute_efield()
             ce1, ce2 = st.columns(2)
 
             with ce1:
@@ -570,8 +636,8 @@ def main():
                 fig_m.update_layout(
                     title=f"{t('efield_mono_title', L)}<br><sub>{t('efield_mono_sub', L)}</sub>",
                     xaxis_title="x (mm)", yaxis_title="y (mm)",
-                    width=500, height=500, yaxis=dict(scaleanchor="x"))
-                st.plotly_chart(fig_m, use_container_width=True)
+                    height=500, yaxis=dict(scaleanchor="x"))
+                st.plotly_chart(fig_m, width='stretch')
 
             with ce2:
                 fig_p = go.Figure(data=go.Heatmap(
@@ -590,8 +656,36 @@ def main():
                 fig_p.update_layout(
                     title=f"{t('efield_phased_title', L)}<br><sub>{t('efield_phased_sub', L)}</sub>",
                     xaxis_title="x (mm)", yaxis_title="y (mm)",
-                    width=500, height=500, yaxis=dict(scaleanchor="x"))
-                st.plotly_chart(fig_p, use_container_width=True)
+                    height=500, yaxis=dict(scaleanchor="x"))
+                st.plotly_chart(fig_p, width='stretch')
+
+            # ── Coherent gain: what phase steering actually buys you ──
+            st.markdown("#### Coherent gain — the actual steering mechanism")
+            fig_g = go.Figure(data=go.Heatmap(
+                z=gain_ph, x=np.linspace(-5, 5, 100), y=np.linspace(-5, 5, 100),
+                colorscale='Viridis', zmin=0, zmax=1,
+                colorbar=dict(title="gain")))
+            fig_g.add_trace(go.Scatter(
+                x=[p[0] for p in epos], y=[p[1] for p in epos], mode='markers',
+                marker=dict(symbol='triangle-up', size=12, color='cyan',
+                            line=dict(width=1, color='white')),
+                name=t("efield_legend_electrodes", L)))
+            fig_g.add_trace(go.Scatter(x=[0], y=[0], mode='markers',
+                marker=dict(symbol='star', size=18, color='red'),
+                name=t("efield_legend_target", L)))
+            fig_g.update_layout(height=460, xaxis_title="x (mm)", yaxis_title="y (mm)",
+                                yaxis=dict(scaleanchor="x"))
+            st.plotly_chart(fig_g, width='stretch')
+            st.caption(
+                "Coherent gain = |sum of electrode phasors| / sum of their magnitudes. "
+                "It is **1.0** where every contact's contribution arrives exactly in phase — "
+                "by construction that happens at the target (red star) — and lower where the "
+                "phases partially cancel. This isolates the steering effect from the trivial "
+                "1/r falloff. Note that steering does **not** overcome the amplitude advantage "
+                "of tissue sitting right beside a contact, which is exactly why real "
+                "closed-loop implants place electrodes adjacent to their target rather than "
+                "steering from a distance."
+            )
 
             # Profile comparison
             st.markdown(f"### {t('efield_profile_title', L)}")
@@ -606,7 +700,7 @@ def main():
                             annotation_text=t("efield_legend_target_line", L))
             fig_pr.update_layout(xaxis_title="x (mm)", yaxis_title=t("efield_axis_norm", L),
                                 height=400, template="plotly_white")
-            st.plotly_chart(fig_pr, use_container_width=True)
+            st.plotly_chart(fig_pr, width='stretch')
 
     # ── TAB: Comparison Table ──
     with tabs[tab_idx]:
@@ -642,27 +736,49 @@ def main():
             ],
             "🎯 IC-LEM": [
                 t("iclem_onset", L), t("iclem_spatial", L),
-                f"{t('ket_bla', L).split('(')[0]}({results['bla_reduction']:.0f}%)" if selected_key != "iclem"
-                    else f"{results['bla_reduction']:.0f}%",
+                f"{iclem_results['bla_reduction']:.0f}%",
                 t("iclem_blunting", L), t("iclem_cognitive", L), t("iclem_addiction", L),
                 t("iclem_targeting", L), t("iclem_dosing", L),
                 t("iclem_reversibility", L), t("iclem_longterm", L),
             ],
         }
 
-        st.dataframe(tbl, use_container_width=True, hide_index=True)
+        st.dataframe(tbl, width='stretch', hide_index=True)
 
-        # Score bars
+        # ── Derived metrics across all four modes ──
+        # These come straight out of the simulation. Earlier versions of this
+        # dashboard showed a single 0-100 "score" per treatment, which was not
+        # derived from anything — it has been replaced with the two quantities
+        # the model actually measures.
         st.divider()
         st.markdown(f"### {t('comp_numerical', L)}")
-        score_cols = st.columns(4)
-        names = ["SSRI", "Benzodiazepin", "Ketamin", "IC-LEM"]
-        scores = [35, 20, 55, 95]
-        for col, name, score in zip(score_cols, names, scores):
+        st.caption(
+            "Both numbers below come out of the simulation runs — nothing here is "
+            "assigned by hand. Each is an **early-vs-late comparison within one run** "
+            "(mean firing rate in the first 400 ms versus the last 400 ms), so a "
+            "positive value means activity fell over the run and a negative value means "
+            "it rose. This is not a comparison against an untreated control arm.\n\n"
+            "**BLA** is the therapeutic target — the overactive amygdala. Higher reduction "
+            "is better. **NAc** is the reward circuit, where blunting shows up as the "
+            "anhedonia side effect. Here *lower* reduction is better: you want this "
+            "circuit left alone."
+        )
+
+        all_modes = [("SSRI", "ssri"), ("Benzodiazepin", "benzo"),
+                     ("Ketamin", "ketamine"), ("IC-LEM", "iclem")]
+        metric_cols = st.columns(4)
+        for col, (name, key) in zip(metric_cols, all_modes):
+            r = results if key == selected_key else run_simulation(key)
+            bla_red = r["bla_reduction"]
+            nac_red = r["nac_reduction"]
             with col:
                 st.markdown(f"**{name}**")
-                st.progress(score / 100)
-                st.caption(f"{t('comp_score', L)}: {score}/100")
+                st.metric("BLA reduction", f"{bla_red:+.1f}%",
+                          help="Therapeutic effect — higher is better.")
+                st.metric("NAc reduction", f"{nac_red:+.1f}%",
+                          delta=f"{-nac_red:+.1f}", delta_color="normal",
+                          help="Reward-circuit blunting — closer to zero (or negative) "
+                               "is better. This is the anhedonia side-effect proxy.")
 
     # ── TAB: Analysis Report ──
     with tabs[tab_idx]:
@@ -679,6 +795,11 @@ def main():
             f"**{t('metric_bla_reduction', L)}:** {results['bla_reduction']:.1f}%  |  "
             f"**{t('metric_onset', L)}:** {t(onset_map[selected_key], L)}  |  "
             f"**{t('metric_precision', L)}:** {precision_map[selected_key]}"
+        )
+        st.caption(
+            "BLA reduction and onset come from the simulation. Spatial precision is a "
+            "literature/design figure — this model has no spatial dimension, so it "
+            "cannot measure targeting accuracy."
         )
 
         # IC-LEM recommendation (for drug modes)
